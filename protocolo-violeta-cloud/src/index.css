@@ -1,0 +1,41 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  body {
+    font-family: 'Inter', system-ui, -apple-system, sans-serif;
+    background-color: #F4F3F6;
+    color: #34313A;
+  }
+}
+
+@media print {
+  body * {
+    visibility: hidden;
+  }
+  #printable-wristband,
+  #printable-wristband *,
+  #printable-continuity-sheet,
+  #printable-continuity-sheet * {
+    visibility: visible;
+  }
+  #printable-wristband {
+    position: fixed;
+    left: 0;
+    top: 0;
+    width: 100%;
+    border: 2px solid #713B8F !important;
+    box-shadow: none !important;
+  }
+  #printable-continuity-sheet {
+    position: fixed;
+    left: 0;
+    top: 0;
+    width: 100%;
+    background: #ffffff !important;
+  }
+  .no-print {
+    display: none !important;
+  }
+}
