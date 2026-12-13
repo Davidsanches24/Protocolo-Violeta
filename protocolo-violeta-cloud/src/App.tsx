@@ -1,4 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import QRCode from 'qrcode';
+import jsQR from 'jsqr';
 import {
   Shield,
   Lock,
@@ -31,14 +33,11 @@ import {
   Brain,
   ClipboardCheck,
   ShieldAlert,
-  FileSpreadsheet,
-  Sliders,
-  Info,
-  Download,
   Sparkles,
   Check,
   ArrowRight,
   Server,
+  Camera,
 } from 'lucide-react';
 
 // ============================================================================
@@ -315,10 +314,7 @@ const HunLogo: React.FC<{ className?: string }> = ({
           d="M0 54 H34 C42 54 48 58 48 66 V102 H36 V70 C36 67 35 66 32 66 H0 Z"
           fill="#7FB7DC"
         />
-        <path
-          d="M36 66 H48 V102 H36 Z"
-          fill="#1D639B"
-        />
+        <path d="M36 66 H48 V102 H36 Z" fill="#1D639B" />
         <path
           d="M68 54 H102 V66 H70 C67 66 66 67 66 70 V102 H54 V66 C54 58 60 54 68 54 Z"
           fill="#1D639B"
@@ -469,70 +465,186 @@ const UnalLogo: React.FC<{ className?: string }> = ({
 };
 
 // ============================================================================
-// GENERADOR DE CÓDIGO QR DETERMINÍSTICO (SOLO TOKEN DE VERIFICACIÓN)
+// GENERADOR DE CÓDIGO QR ESTÁNDAR ISO/IEC 18004 (SOLO URL + TOKEN OPACO)
 // ============================================================================
 const DeterministicQrSvg: React.FC<{ token: string; size?: number }> = ({
   token,
   size = 112,
 }) => {
-  const grid = 21;
-  const cells: boolean[][] = Array.from({ length: grid }, () =>
-    Array(grid).fill(false)
-  );
+  const [qrDataUrl, setQrDataUrl] = useState<string>('');
 
-  const drawFinder = (r0: number, c0: number) => {
-    for (let r = 0; r < 7; r++) {
-      for (let c = 0; c < 7; c++) {
-        const isBorder = r === 0 || r === 6 || c === 0 || c === 6;
-        const isCenter = r >= 2 && r <= 4 && c >= 2 && c <= 4;
-        cells[r0 + r][c0 + c] = isBorder || isCenter;
-      }
-    }
-  };
+  useEffect(() => {
+    let cancelled = false;
+    const origin =
+      typeof window !== 'undefined' && window.location?.origin
+        ? window.location.origin
+        : '';
+    // El QR solo contiene el enlace con token opaco (cero datos clínicos ni nombres)
+    const verificationUrl = origin
+      ? `${origin}/?qr=${encodeURIComponent(token)}`
+      : token;
 
-  drawFinder(0, 0);
-  drawFinder(0, grid - 7);
-  drawFinder(grid - 7, 0);
+    QRCode.toDataURL(verificationUrl, {
+      width: size * 2,
+      margin: 1,
+      errorCorrectionLevel: 'M',
+      color: {
+        dark: '#34313A',
+        light: '#FFFFFF',
+      },
+    })
+      .then((url: string) => {
+        if (!cancelled) setQrDataUrl(url);
+      })
+      .catch(() => {
+        if (!cancelled) setQrDataUrl('');
+      });
 
-  let seed = 0;
-  for (let i = 0; i < token.length; i++) {
-    seed = (seed * 31 + token.charCodeAt(i)) >>> 0;
-  }
+    return () => {
+      cancelled = true;
+    };
+  }, [token, size]);
 
-  for (let r = 0; r < grid; r++) {
-    for (let c = 0; c < grid; c++) {
-      const inTopLeft = r < 8 && c < 8;
-      const inTopRight = r < 8 && c >= grid - 8;
-      const inBottomLeft = r >= grid - 8 && c < 8;
-      if (inTopLeft || inTopRight || inBottomLeft) continue;
-      seed = (seed * 1664525 + 1013904223) >>> 0;
-      cells[r][c] = (seed & 1) === 1;
-    }
+  if (!qrDataUrl) {
+    return (
+      <div
+        style={{ width: size, height: size }}
+        className="bg-white p-1.5 rounded-lg border border-slate-200 flex items-center justify-center text-[10px] text-slate-400"
+      >
+        QR...
+      </div>
+    );
   }
 
   return (
-    <svg
+    <img
+      src={qrDataUrl}
+      alt="Código QR de verificación discreta"
       width={size}
       height={size}
-      viewBox={`0 0 ${grid} ${grid}`}
-      className="bg-white p-1.5 rounded-lg border border-slate-200"
-      aria-label="Código QR de verificación discreta"
-    >
-      {cells.map((row, r) =>
-        row.map((filled, c) =>
-          filled ? (
-            <rect
-              key={`${r}-${c}`}
-              x={c}
-              y={r}
-              width={1}
-              height={1}
-              fill="#34313A"
-            />
-          ) : null
-        )
+      className="bg-white p-1.5 rounded-lg border border-slate-200 object-contain"
+    />
+  );
+};
+
+// ============================================================================
+// LECTOR DE CÁMARA EN VIVO PARA ESCANEO DE MANILLA VIOLETA (getUserMedia + jsQR)
+// ============================================================================
+const LiveCameraQrScanner: React.FC<{
+  onDetectedToken: (cleanToken: string) => void;
+}> = ({ onDetectedToken }) => {
+  const [cameraActive, setCameraActive] = useState(false);
+  const [cameraError, setCameraError] = useState<string | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const onDetectedRef = useRef(onDetectedToken);
+  onDetectedRef.current = onDetectedToken;
+
+  useEffect(() => {
+    if (!cameraActive) return;
+    let stream: MediaStream | null = null;
+    let intervalId: number | null = null;
+
+    (async () => {
+      try {
+        setCameraError(null);
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: 'environment' } },
+          audio: false,
+        });
+
+        if (videoRef.current) {
+          videoRef.current.srcObject = stream;
+          await videoRef.current.play();
+        }
+
+        intervalId = window.setInterval(() => {
+          const video = videoRef.current;
+          const canvas = canvasRef.current;
+          if (!video || !canvas || video.readyState !== video.HAVE_ENOUGH_DATA) {
+            return;
+          }
+
+          canvas.width = video.videoWidth;
+          canvas.height = video.videoHeight;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) return;
+
+          ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+          const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+          const decoded = jsQR(
+            imageData.data,
+            imageData.width,
+            imageData.height
+          );
+
+          if (decoded?.data) {
+            let extracted = decoded.data.trim();
+            try {
+              const parsedUrl = new URL(extracted);
+              const qrParam = parsedUrl.searchParams.get('qr');
+              if (qrParam) extracted = qrParam.trim();
+            } catch {
+              // Si el QR contiene el token directo (ej. PVIO-QR-...), se conserva tal cual
+            }
+            setCameraActive(false);
+            onDetectedRef.current(extracted);
+          }
+        }, 250);
+      } catch {
+        setCameraError(
+          'No se pudo acceder a la cámara. Verifique permisos del navegador o que el sitio esté abierto por HTTPS.'
+        );
+        setCameraActive(false);
+      }
+    })();
+
+    return () => {
+      if (intervalId) window.clearInterval(intervalId);
+      if (stream) stream.getTracks().forEach((track) => track.stop());
+    };
+  }, [cameraActive]);
+
+  return (
+    <div className="space-y-2.5">
+      <button
+        type="button"
+        onClick={() => setCameraActive((prev) => !prev)}
+        className={`w-full py-2.5 px-4 rounded-xl text-xs font-bold flex items-center justify-center gap-2 transition ${
+          cameraActive
+            ? 'bg-rose-600 text-white hover:bg-rose-700'
+            : 'bg-[#24669B] text-white hover:opacity-95'
+        }`}
+      >
+        <Camera className="w-4 h-4" />
+        <span>
+          {cameraActive
+            ? 'Detener Cámara'
+            : 'Escanear Manilla con Cámara del Dispositivo'}
+        </span>
+      </button>
+
+      {cameraError && (
+        <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-[11px]">
+          {cameraError}
+        </div>
       )}
-    </svg>
+
+      {cameraActive && (
+        <div className="relative rounded-2xl overflow-hidden border-2 border-[#713B8F] bg-black aspect-video">
+          <video
+            ref={videoRef}
+            playsInline
+            muted
+            className="w-full h-full object-cover"
+          />
+          <canvas ref={canvasRef} className="hidden" />
+          <div className="absolute inset-0 border-[24px] border-black/35 pointer-events-none flex items-center justify-center">
+            <div className="w-40 h-40 border-2 border-[#91C3DF] rounded-xl" />
+          </div>
+        </div>
+      )}
+    </div>
   );
 };
 
@@ -981,6 +1093,7 @@ const INITIAL_AUDIT_LOGS: AuditLogEntry[] = [
 // ============================================================================
 interface LoginScreenProps {
   users: UserAccount[];
+  pendingQrToken: string | null;
   onLoginSuccess: (user: UserAccount) => void;
   onUpdateUsers: React.Dispatch<React.SetStateAction<UserAccount[]>>;
   onAddAudit: (entry: Omit<AuditLogEntry, 'id' | 'timestamp' | 'ipSimulated'>) => void;
@@ -988,6 +1101,7 @@ interface LoginScreenProps {
 
 const LoginScreen: React.FC<LoginScreenProps> = ({
   users,
+  pendingQrToken,
   onLoginSuccess,
   onUpdateUsers,
   onAddAudit,
@@ -1267,6 +1381,19 @@ const LoginScreen: React.FC<LoginScreenProps> = ({
                 SHA-256 Activo
               </span>
             </div>
+
+            {pendingQrToken && (
+              <div className="mb-4 p-3.5 rounded-xl bg-[#F2EAF6] border border-[#713B8F]/35 text-[#34313A] text-xs flex items-start gap-2.5">
+                <QrCode className="w-4 h-4 text-[#713B8F] shrink-0 mt-0.5" />
+                <span>
+                  <strong>Manilla Violeta detectada</strong> (
+                  <span className="font-mono text-[#713B8F]">
+                    {pendingQrToken}
+                  </span>
+                  ). Inicie sesión con sus credenciales institucionales para validar sus permisos asistenciales y abrir la historia clínica.
+                </span>
+              </div>
+            )}
 
             {errorMsg && (
               <div
@@ -1733,7 +1860,15 @@ export default function App() {
   const [activeModule, setActiveModule] = useState<ActiveModule>('DASHBOARD');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
-  // Datos clínicos simulados (en memoria / sessionStorage cifrado-ofuscado, NUNCA en localStorage)
+  // Captura de token QR cuando el usuario abre la app desde la cámara del teléfono (?qr=...)
+  const [pendingQrToken, setPendingQrToken] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    const params = new URLSearchParams(window.location.search);
+    const qrParam = params.get('qr');
+    return qrParam ? qrParam.trim() : null;
+  });
+
+  // Datos clínicos simulados (en memoria, NUNCA en localStorage)
   const [patients, setPatients] = useState<PatientRecord[]>(INITIAL_PATIENTS);
   const [encounters, setEncounters] =
     useState<ClinicalEncounter[]>(INITIAL_ENCOUNTERS);
@@ -1771,6 +1906,16 @@ export default function App() {
     }, 5000);
   };
 
+  // Limpiar parámetro ?qr= de la barra de direcciones tras capturarlo
+  useEffect(() => {
+    if (
+      typeof window !== 'undefined' &&
+      window.location.search.includes('qr=')
+    ) {
+      window.history.replaceState({}, '', window.location.pathname);
+    }
+  }, []);
+
   // Sembrar hashes SHA-256 al cargar
   useEffect(() => {
     let mounted = true;
@@ -1799,6 +1944,74 @@ export default function App() {
     };
     setAuditLogs((prev) => [newEntry, ...prev]);
   };
+
+  // Procesar automáticamente el QR escaneado con el teléfono tras autenticar sesión
+  useEffect(() => {
+    if (!currentUser || !pendingQrToken) return;
+    const tokenToVerify = pendingQrToken;
+    setPendingQrToken(null);
+
+    const permissions = ROLE_PERMISSIONS[currentUser.role];
+    if (!permissions.canConsultClinical) {
+      addAudit({
+        userId: currentUser.id,
+        userName: currentUser.fullName,
+        userRole: currentUser.role,
+        action: 'ESCANEO_QR_DENEGADO_POR_ROL',
+        targetHc: 'N/A',
+        justification: `Intento de lectura QR móvil (${tokenToVerify}) bloqueado por mínimo privilegio`,
+        result: 'DENEGADO',
+      });
+      showToast(
+        'error',
+        'Su rol administrativo no tiene permisos para abrir historias clínicas mediante QR.'
+      );
+      return;
+    }
+
+    const foundBand = wristbands.find(
+      (w) =>
+        w.qrToken.toUpperCase() === tokenToVerify.toUpperCase() ||
+        w.verificationCode.toUpperCase() === tokenToVerify.toUpperCase()
+    );
+
+    if (!foundBand || foundBand.status !== 'ACTIVA') {
+      addAudit({
+        userId: currentUser.id,
+        userName: currentUser.fullName,
+        userRole: currentUser.role,
+        action: 'ESCANEO_QR_INVALIDO_O_REVOCADO',
+        targetHc: foundBand?.hcNumber || 'DESCONOCIDA',
+        justification: `Token móvil inválido o revocado: ${tokenToVerify}`,
+        result: 'ALERTA_SEGURIDAD',
+      });
+      showToast(
+        'error',
+        'El código QR escaneado no corresponde a una manilla Violeta activa.'
+      );
+      return;
+    }
+
+    setSelectedHcNumber(foundBand.hcNumber);
+    setAuthorizedHcJustifications((prev) => ({
+      ...prev,
+      [foundBand.hcNumber]: `Verificación presencial mediante escaneo QR desde teléfono (${foundBand.qrToken})`,
+    }));
+    addAudit({
+      userId: currentUser.id,
+      userName: currentUser.fullName,
+      userRole: currentUser.role,
+      action: 'ESCANEO_QR_TELEFONO_VERIFICADO',
+      targetHc: foundBand.hcNumber,
+      justification: `Lectura móvil verificada (${foundBand.qrToken})`,
+      result: 'PERMITIDO',
+    });
+    setActiveModule('CONSULT');
+    showToast(
+      'success',
+      `Manilla verificada. Abriendo historia clínica ${foundBand.hcNumber}.`
+    );
+  }, [currentUser, pendingQrToken, wristbands]);
 
   // Gestión de inactividad de sesión
   useEffect(() => {
@@ -1887,6 +2100,7 @@ export default function App() {
     return (
       <LoginScreen
         users={users}
+        pendingQrToken={pendingQrToken}
         onLoginSuccess={handleLoginSuccess}
         onUpdateUsers={setUsers}
         onAddAudit={addAudit}
@@ -3653,6 +3867,10 @@ const ClinicalConsultationModule: React.FC<{
   const [addendumReason, setAddendumReason] = useState('');
   const [addendumText, setAddendumText] = useState('');
 
+  useEffect(() => {
+    setSearchTerm(selectedHcNumber);
+  }, [selectedHcNumber]);
+
   const permissions = ROLE_PERMISSIONS[currentUser.role];
 
   const matchedPatient = useMemo(() => {
@@ -4486,9 +4704,8 @@ const WristbandModule: React.FC<{
     (w) => w.hcNumber === selectedHcNumber && w.status === 'ACTIVA'
   );
 
-  const handleVerifyQr = (e: React.FormEvent) => {
-    e.preventDefault();
-    const q = scanInput.trim().toUpperCase();
+  const validateTokenString = (rawInput: string) => {
+    const q = rawInput.trim().toUpperCase();
     const found = wristbands.find(
       (w) =>
         w.qrToken.toUpperCase() === q ||
@@ -4516,6 +4733,11 @@ const WristbandModule: React.FC<{
       hc: found.hcNumber,
       token: found.qrToken,
     });
+  };
+
+  const handleVerifyQr = (e: React.FormEvent) => {
+    e.preventDefault();
+    validateTokenString(scanInput);
   };
 
   return (
@@ -4582,7 +4804,7 @@ const WristbandModule: React.FC<{
               </div>
 
               <div className="flex flex-col items-center">
-                <DeterministicQrSvg token={activeBand.qrToken} size={104} />
+                <DeterministicQrSvg token={activeBand.qrToken} size={112} />
                 <span className="text-[9px] font-mono text-slate-500 mt-1">
                   {activeBand.qrToken}
                 </span>
@@ -4636,22 +4858,29 @@ const WristbandModule: React.FC<{
           </div>
         </div>
 
-        {/* Simulador de Escaneo y Verificación QR */}
+        {/* Escáner de Cámara en Vivo y Verificación QR */}
         <div className="lg:col-span-5 bg-white rounded-2xl p-6 border border-slate-200 shadow-sm space-y-4 no-print">
           <h2 className="text-sm font-bold text-[#24669B] flex items-center gap-2">
             <QrCode className="w-4 h-4" />
             <span>Verificación de Código QR de Manilla</span>
           </h2>
           <p className="text-xs text-slate-500">
-            El QR solo contiene un token opaco. Al escanearlo, el sistema valida vigencia, comprueba permisos del profesional y registra auditoría.
+            El QR solo contiene la URL de verificación con un token opaco. Al escanearlo con el teléfono o con la cámara del dispositivo, se validan permisos y se registra auditoría.
           </p>
 
-          <form onSubmit={handleVerifyQr} className="space-y-3">
+          <LiveCameraQrScanner
+            onDetectedToken={(detected) => {
+              setScanInput(detected);
+              validateTokenString(detected);
+            }}
+          />
+
+          <form onSubmit={handleVerifyQr} className="space-y-3 pt-2 border-t border-slate-100">
             <input
               type="text"
               value={scanInput}
               onChange={(e) => setScanInput(e.target.value)}
-              placeholder="Ej. MV-74029-X o PVIO-QR-8F92A17C-0841"
+              placeholder="O ingrese manual: MV-74029-X o PVIO-QR-8F92A17C-0841"
               className="w-full px-3.5 py-2.5 text-sm font-mono rounded-xl border border-slate-300"
             />
             <div className="flex flex-wrap gap-1.5">
@@ -4664,7 +4893,7 @@ const WristbandModule: React.FC<{
                     onClick={() => setScanInput(w.qrToken)}
                     className="text-[10px] font-mono px-2 py-1 rounded bg-slate-100 hover:bg-[#F2EAF6] text-slate-700"
                   >
-                    Probar {w.verificationCode}
+                    Cargar {w.verificationCode}
                   </button>
                 ))}
             </div>
