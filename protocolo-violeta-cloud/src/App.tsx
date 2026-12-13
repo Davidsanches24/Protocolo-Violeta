@@ -54,7 +54,7 @@ export const ENV_CONFIG = {
     import.meta.env.VITE_ACADEMIC_PARTNER ||
     'Universidad Nacional de Colombia (UNAL)',
   hunLogoUrl: import.meta.env.VITE_HUN_LOGO_URL || '/images/hun.png',
-  unalLogoUrl: import.meta.env.VITE_UNAL_LOGO_URL || '/images/unal.png',
+  unalLogoUrl: import.meta.env.VITE_UNAL_LOGO_URL || '/images/UNAL.JPG',
   apiBaseUrl:
     import.meta.env.VITE_API_BASE_URL ||
     'https://api-protocolo-violeta.institucional.local/v1',
